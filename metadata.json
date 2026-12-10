@@ -1,0 +1,6 @@
+{
+  "name": "IdealFit: Berat Badan Ideal & Puasa IF",
+  "description": "Aplikasi PWA pencatatan berat badan ideal, grafik progres target, timer alarm Intermittent Fasting, serta rekomendasi gerakan olahraga dan menu diet berbasis AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

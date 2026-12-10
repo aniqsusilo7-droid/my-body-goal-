@@ -1,0 +1,199 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User body goal profile, physical stats, and active intermittent fasting schedule.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name."
+        },
+        "heightCm": {
+          "type": "number",
+          "description": "User height in centimeters (100 to 250)."
+        },
+        "startWeightKg": {
+          "type": "number",
+          "description": "Initial starting weight in kg (25 to 300)."
+        },
+        "currentWeightKg": {
+          "type": "number",
+          "description": "Latest recorded weight in kg (25 to 300)."
+        },
+        "targetWeightKg": {
+          "type": "number",
+          "description": "Target ideal weight in kg (25 to 300)."
+        },
+        "activityLevel": {
+          "type": "string",
+          "enum": ["sedentary", "light", "moderate", "active"],
+          "maxLength": 20,
+          "description": "Daily physical activity level."
+        },
+        "dietaryPreference": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "User dietary preference or restriction."
+        },
+        "fastingProtocol": {
+          "type": "string",
+          "enum": ["16:8", "18:6", "20:4", "14:10"],
+          "maxLength": 10,
+          "description": "Selected Intermittent Fasting protocol."
+        },
+        "fastingActive": {
+          "type": "boolean",
+          "description": "Whether an intermittent fasting timer is currently running."
+        },
+        "fastingStartEpochMs": {
+          "type": "number",
+          "description": "Start timestamp of the current fast in epoch milliseconds."
+        },
+        "fastingTargetEpochMs": {
+          "type": "number",
+          "description": "Target end timestamp of the current fast in epoch milliseconds."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "heightCm",
+        "startWeightKg",
+        "currentWeightKg",
+        "targetWeightKg",
+        "activityLevel",
+        "dietaryPreference",
+        "fastingProtocol",
+        "fastingActive",
+        "fastingStartEpochMs",
+        "fastingTargetEpochMs",
+        "updatedAt"
+      ]
+    },
+    "WeightEntry": {
+      "title": "WeightEntry",
+      "description": "Individual daily or periodic weight log entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who logged this weight."
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date of weight log in YYYY-MM-DD format."
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Recorded weight in kilograms (25 to 300)."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional short note about condition or meal."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was created."
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateStr",
+        "weightKg",
+        "note",
+        "createdAt"
+      ]
+    },
+    "AiPlanRecord": {
+      "title": "AiPlanRecord",
+      "description": "Saved AI workout & diet recommendation plan for the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this AI plan."
+        },
+        "planTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Summary title of the personalized plan."
+        },
+        "dailyCalorieTarget": {
+          "type": "number",
+          "description": "Recommended daily calorie intake."
+        },
+        "proteinGrams": {
+          "type": "number",
+          "description": "Recommended daily protein in grams."
+        },
+        "carbsGrams": {
+          "type": "number",
+          "description": "Recommended daily carbs in grams."
+        },
+        "fatGrams": {
+          "type": "number",
+          "description": "Recommended daily fat in grams."
+        },
+        "summaryAdvice": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600,
+          "description": "Brief personalized coaching summary."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when plan was saved."
+        }
+      },
+      "required": [
+        "ownerId",
+        "planTitle",
+        "dailyCalorieTarget",
+        "proteinGrams",
+        "carbsGrams",
+        "fatGrams",
+        "summaryAdvice",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/userProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Stores each user's body goal profile and active fasting countdown state."
+    },
+    "/weightEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/WeightEntry" },
+      "description": "Stores individual weight log records for charting progress toward ideal weight."
+    },
+    "/aiPlans/{userId}": {
+      "schema": { "$ref": "#/entities/AiPlanRecord" },
+      "description": "Stores the latest AI-recommended calorie/macro summary and coaching plan per user."
+    }
+  }
+}

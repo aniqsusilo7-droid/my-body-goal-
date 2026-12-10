@@ -1,0 +1,35 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    background-color: #f6f8fc;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.studio-ambient-bg {
+  background-color: #f6f8fc;
+  background-image:
+    radial-gradient(at 8% 0%, rgba(79, 70, 229, 0.08) 0px, transparent 48%),
+    radial-gradient(at 92% 4%, rgba(13, 148, 136, 0.10) 0px, transparent 48%),
+    radial-gradient(at 50% 45%, rgba(245, 158, 11, 0.05) 0px, transparent 55%);
+}
+
+.dark .studio-ambient-bg {
+  background-color: #070b14;
+  background-image:
+    radial-gradient(at 10% 0%, rgba(79, 70, 229, 0.16) 0px, transparent 50%),
+    radial-gradient(at 90% 5%, rgba(13, 148, 136, 0.16) 0px, transparent 50%);
+}
