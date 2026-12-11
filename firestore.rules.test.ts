@@ -17,10 +17,15 @@ interface MockRequest {
   };
 }
 
+function isWorkspacePersonalId(ownerId: unknown): boolean {
+  if (typeof ownerId !== 'string') return false;
+  return ownerId === 'idealfit_cloud_main' || /^idealfit_personal_[2-9]$/.test(ownerId);
+}
+
 function isAuthorizedReader(req: MockRequest, ownerId: unknown): boolean {
   if (typeof ownerId !== 'string') return false;
   if (req.auth && req.auth.uid === ownerId) return true;
-  if (req.auth === null && ownerId === 'idealfit_cloud_main') return true;
+  if (isWorkspacePersonalId(ownerId)) return true;
   return false;
 }
 
@@ -29,7 +34,9 @@ function isAuthorizedWriter(req: MockRequest, ownerId: unknown): boolean {
   if (req.auth && req.auth.token.email_verified === true && req.auth.uid === ownerId) {
     return true;
   }
-  if (req.auth === null && ownerId === 'idealfit_cloud_main') return true;
+  if ((req.auth === null || req.auth.token.email_verified === true) && isWorkspacePersonalId(ownerId)) {
+    return true;
+  }
   return false;
 }
 
@@ -130,6 +137,7 @@ function evaluateDirtyDozenAgainstRules(
 test('firestore.rules contains all mandatory Eight Pillars guards and auto-cloud sync guards', () => {
   assert.match(rulesText, /rules_version = '2';/);
   assert.match(rulesText, /allow read, write: if false;/);
+  assert.match(rulesText, /isWorkspacePersonalId/);
   assert.match(rulesText, /isAuthorizedReader/);
   assert.match(rulesText, /isAuthorizedWriter/);
   assert.match(rulesText, /isValidUserProfile\(incoming\(\)\)/);
@@ -137,10 +145,10 @@ test('firestore.rules contains all mandatory Eight Pillars guards and auto-cloud
   assert.match(rulesText, /isValidAiPlanRecord\(incoming\(\)\)/);
 });
 
-test('Default Cloud Workspace (idealfit_cloud_main) allows valid automatic Firestore saves while rejecting foreign ownerIds', () => {
+test('Multi-person Cloud Workspace (idealfit_cloud_main and idealfit_personal_2..9) allows valid automatic Firestore saves while rejecting foreign ownerIds', () => {
   const now = '2026-12-09T16:20:00Z';
 
-  // Valid auto-save to default cloud workspace without manual login
+  // Valid auto-save to default cloud workspace (Person 1) without manual login
   assert.equal(
     evaluateDirtyDozenAgainstRules('weightEntries', 'idealfit_cloud_main_20261209', 'create', {
       auth: null,
@@ -152,6 +160,32 @@ test('Default Cloud Workspace (idealfit_cloud_main) allows valid automatic Fires
           weightKg: 70.4,
           note: 'Otomatis tersimpan ke Firebase',
           createdAt: now,
+        },
+      },
+    }),
+    'ALLOWED'
+  );
+
+  // Valid auto-save to Person 2 (idealfit_personal_2) without manual login
+  assert.equal(
+    evaluateDirtyDozenAgainstRules('userProfiles', 'idealfit_personal_2', 'create', {
+      auth: null,
+      time: now,
+      resource: {
+        data: {
+          ownerId: 'idealfit_personal_2',
+          displayName: 'Siti Aisyah',
+          heightCm: 162,
+          startWeightKg: 68.5,
+          currentWeightKg: 66.0,
+          targetWeightKg: 56.0,
+          activityLevel: 'moderate',
+          dietaryPreference: 'Tinggi protein',
+          fastingProtocol: '16:8',
+          fastingActive: true,
+          fastingStartEpochMs: 1000,
+          fastingTargetEpochMs: 5000,
+          updatedAt: now,
         },
       },
     }),

@@ -67,6 +67,13 @@ import {
   ActiveFastingBanner,
   MotivationSpotlightCard,
 } from './components/FastingBannerAndMotivation';
+import {
+  PersonalAccountsHub,
+  PersonalProfileRecord,
+  WORKSPACE_PERSONAL_SLOT_IDS,
+  DEFAULT_PERSONAL_PROFILES,
+  getProfileInitials,
+} from './components/PersonalProfilesPanel';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   LineChart,
@@ -88,6 +95,8 @@ import {
   Clock,
   ChevronLeft,
   ChevronRight,
+  ArrowLeft,
+  Edit3,
 } from 'lucide-react';
 
 type ActiveTab = 'tracker' | 'fasting' | 'ai-coach' | 'profile';
@@ -117,11 +126,22 @@ export default function App() {
   );
   const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
 
-  // Active Firebase Firestore owner ID (personal Google UID if logged in, or default automatic Cloud workspace)
-  const activeOwnerId = user ? user.uid : DEFAULT_CLOUD_OWNER_ID;
+  // Multi-Personal Account State: starts at null so initial screen shows ONLY the Accounts Hub
+  const [activeSlotIds, setActiveSlotIds] = useState<string[]>([
+    'idealfit_cloud_main',
+    'idealfit_personal_2',
+  ]);
+  const [selectedPersonalId, setSelectedPersonalId] = useState<string | null>(null);
+  const [isDiscoveringProfiles, setIsDiscoveringProfiles] = useState<boolean>(true);
+  const [personalProfilesMap, setPersonalProfilesMap] = useState<
+    Record<string, PersonalProfileRecord>
+  >(() => ({ ...DEFAULT_PERSONAL_PROFILES }));
 
-  // User Body Profile Committed Numeric State
-  const [displayName, setDisplayName] = useState('Pengguna AILO GOALS');
+  // Active Firebase Firestore owner ID for the currently opened person (fallback used only for derived helper types)
+  const activeOwnerId = selectedPersonalId ?? DEFAULT_CLOUD_OWNER_ID;
+
+  // User Body Profile Committed Numeric & Name State
+  const [displayName, setDisplayName] = useState('Personal 1 (Utama)');
   const [heightCm, setHeightCm] = useState(168);
   const [startWeightKg, setStartWeightKg] = useState(74.8);
   const [targetWeightKg, setTargetWeightKg] = useState(64.0);
@@ -213,9 +233,9 @@ export default function App() {
     }
   }, []);
 
-  // Debounced save state snapshot to local cache (gated on cloudDataLoaded so stale localStorage never overwrites before Firestore loads)
+  // Debounced save state snapshot to local cache (gated on selectedPersonalId + cloudDataLoaded)
   useEffect(() => {
-    if (!cloudDataLoaded) return;
+    if (!selectedPersonalId || !cloudDataLoaded) return;
     const timer = window.setTimeout(() => {
       try {
         window.localStorage.setItem(
@@ -287,14 +307,22 @@ export default function App() {
     aiPlan.dailyCalorieTarget
   );
 
-  // Update browser document title when Intermittent Fasting is actively running
+  // Update browser document title based on Accounts Hub vs Opened Account Fasting Status
   useEffect(() => {
-    if (fastingStatus.isActive && !fastingStatus.isCompleted) {
-      document.title = `[PUASA IF ${fastingStatus.formattedRemaining}] AILO GOALS`;
+    if (selectedPersonalId === null) {
+      document.title = 'AILO GOALS: Pilih Akun Personal';
+    } else if (fastingStatus.isActive && !fastingStatus.isCompleted) {
+      document.title = `[PUASA IF ${fastingStatus.formattedRemaining}] ${displayName} · AILO GOALS`;
     } else {
-      document.title = 'AILO GOALS: Berat Badan Ideal & Puasa IF';
+      document.title = `${displayName} · AILO GOALS`;
     }
-  }, [fastingStatus.isActive, fastingStatus.isCompleted, fastingStatus.formattedRemaining]);
+  }, [
+    selectedPersonalId,
+    displayName,
+    fastingStatus.isActive,
+    fastingStatus.isCompleted,
+    fastingStatus.formattedRemaining,
+  ]);
 
   // 1-Second Interval Ticker for Intermittent Fasting Countdown & Alarm Detection
   useEffect(() => {
@@ -321,27 +349,167 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [fastingActive, fastingStartEpochMs, fastingTargetEpochMs, fastingProtocol]);
 
+  // Keep opened person's entry in personalProfilesMap synchronized in real time when editing inside their dashboard
+  useEffect(() => {
+    if (!selectedPersonalId || !cloudDataLoaded) return;
+    setPersonalProfilesMap((prev) => {
+      const existing =
+        prev[selectedPersonalId] || DEFAULT_PERSONAL_PROFILES.idealfit_cloud_main;
+      return {
+        ...prev,
+        [selectedPersonalId]: {
+          ...existing,
+          ownerId: selectedPersonalId,
+          displayName: displayName.trim() || existing.displayName,
+          heightCm,
+          startWeightKg,
+          currentWeightKg,
+          targetWeightKg,
+          activityLevel,
+          dietaryPreference,
+          fastingProtocol,
+          fastingActive,
+          fastingStartEpochMs,
+          fastingTargetEpochMs,
+        },
+      };
+    });
+  }, [
+    selectedPersonalId,
+    cloudDataLoaded,
+    displayName,
+    heightCm,
+    startWeightKg,
+    currentWeightKg,
+    targetWeightKg,
+    activityLevel,
+    dietaryPreference,
+    fastingProtocol,
+    fastingActive,
+    fastingStartEpochMs,
+    fastingTargetEpochMs,
+  ]);
+
   // Listen to Firebase Auth State
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
-      if (firebaseUser && firebaseUser.displayName) {
-        setDisplayName(firebaseUser.displayName.slice(0, 80));
-      }
     });
     return unsubscribe;
   }, []);
 
-  // Load Latest Data from Firebase Firestore on Startup (or when activeOwnerId changes)
+  const normalizePersonalName = (rawName: unknown, slotId: string): string => {
+    if (typeof rawName === 'string' && rawName.trim()) {
+      const trimmed = rawName.trim();
+      if (trimmed === 'Pengguna IdealFit' || trimmed === 'Pengguna AILO GOALS') {
+        return DEFAULT_PERSONAL_PROFILES[slotId]?.displayName || 'Personal 1 (Utama)';
+      }
+      return trimmed;
+    }
+    return DEFAULT_PERSONAL_PROFILES[slotId]?.displayName || 'Personal 1 (Utama)';
+  };
+
+  // Discover all saved personal profiles (Personal 1, Personal 2, Personal 3..6) from Firebase Firestore on startup
   useEffect(() => {
     if (!authReady) return;
     let cancelled = false;
-    const ownerId = activeOwnerId;
+
+    async function discoverAllPersonalProfiles() {
+      const discoveredMap: Record<string, PersonalProfileRecord> = {
+        ...DEFAULT_PERSONAL_PROFILES,
+      };
+      const discoveredSlots = new Set<string>([
+        'idealfit_cloud_main',
+        'idealfit_personal_2',
+      ]);
+
+      for (const slotId of WORKSPACE_PERSONAL_SLOT_IDS) {
+        try {
+          const snap = await getDoc(doc(db, 'userProfiles', slotId));
+          if (!cancelled && snap.exists()) {
+            const d = snap.data();
+            discoveredSlots.add(slotId);
+            discoveredMap[slotId] = {
+              ownerId: slotId,
+              displayName: normalizePersonalName(d.displayName, slotId),
+              heightCm: typeof d.heightCm === 'number' ? d.heightCm : 168,
+              startWeightKg: typeof d.startWeightKg === 'number' ? d.startWeightKg : 70,
+              currentWeightKg:
+                typeof d.currentWeightKg === 'number'
+                  ? d.currentWeightKg
+                  : typeof d.startWeightKg === 'number'
+                  ? d.startWeightKg
+                  : 70,
+              targetWeightKg: typeof d.targetWeightKg === 'number' ? d.targetWeightKg : 60,
+              activityLevel:
+                typeof d.activityLevel === 'string'
+                  ? (d.activityLevel as ActivityLevel)
+                  : 'moderate',
+              dietaryPreference:
+                typeof d.dietaryPreference === 'string'
+                  ? d.dietaryPreference
+                  : 'Tinggi protein seimbang',
+              fastingProtocol:
+                typeof d.fastingProtocol === 'string'
+                  ? (d.fastingProtocol as FastingProtocol)
+                  : '16:8',
+              fastingActive: typeof d.fastingActive === 'boolean' ? d.fastingActive : true,
+              fastingStartEpochMs:
+                typeof d.fastingStartEpochMs === 'number'
+                  ? d.fastingStartEpochMs
+                  : Date.now() - 8 * 3600 * 1000,
+              fastingTargetEpochMs:
+                typeof d.fastingTargetEpochMs === 'number'
+                  ? d.fastingTargetEpochMs
+                  : Date.now() + 8 * 3600 * 1000,
+            };
+          } else if (!cancelled && slotId === 'idealfit_personal_2') {
+            // Seed Personal 2 in Firestore once if not yet created so 2 people are persisted in cloud immediately
+            const p2 = DEFAULT_PERSONAL_PROFILES.idealfit_personal_2;
+            await setDoc(doc(db, 'userProfiles', 'idealfit_personal_2'), {
+              ...p2,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // ignore individual slot discovery error
+        }
+      }
+
+      if (!cancelled) {
+        setPersonalProfilesMap((prev) => ({ ...prev, ...discoveredMap }));
+        setActiveSlotIds(
+          WORKSPACE_PERSONAL_SLOT_IDS.filter((id) => discoveredSlots.has(id))
+        );
+        setIsDiscoveringProfiles(false);
+      }
+    }
+
+    discoverAllPersonalProfiles();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady]);
+
+  // Load Latest Data from Firebase Firestore whenever a specific personal account is clicked & opened
+  useEffect(() => {
+    if (!authReady || !selectedPersonalId) return;
+    let cancelled = false;
+    const ownerId = selectedPersonalId;
 
     async function loadUserCloudData() {
       setIsSyncingCloud(true);
       setCloudDataLoaded(false);
+
+      const fallbackProfile =
+        personalProfilesMap[ownerId] ||
+        DEFAULT_PERSONAL_PROFILES[ownerId] ||
+        DEFAULT_PERSONAL_PROFILES.idealfit_cloud_main;
+
+      let loadedDisplayName = fallbackProfile.displayName;
+      let loadedStartWeight = fallbackProfile.startWeightKg;
 
       // 1. Load Profile from Firebase Firestore
       const profilePath = `userProfiles/${ownerId}`;
@@ -349,12 +517,14 @@ export default function App() {
         const snap = await getDoc(doc(db, 'userProfiles', ownerId));
         if (!cancelled && snap.exists()) {
           const data = snap.data();
-          if (typeof data.displayName === 'string') setDisplayName(data.displayName);
+          loadedDisplayName = normalizePersonalName(data.displayName, ownerId);
+          setDisplayName(loadedDisplayName);
           if (typeof data.heightCm === 'number') {
             setHeightCm(data.heightCm);
             setHeightInputStr(String(data.heightCm));
           }
           if (typeof data.startWeightKg === 'number') {
+            loadedStartWeight = data.startWeightKg;
             setStartWeightKg(data.startWeightKg);
             setStartWeightInputStr(String(data.startWeightKg));
           }
@@ -380,6 +550,21 @@ export default function App() {
           if (typeof data.fastingTargetEpochMs === 'number') {
             setFastingTargetEpochMs(data.fastingTargetEpochMs);
           }
+        } else if (!cancelled) {
+          // Initialize from fallback profile for this person
+          setDisplayName(fallbackProfile.displayName);
+          setHeightCm(fallbackProfile.heightCm);
+          setHeightInputStr(String(fallbackProfile.heightCm));
+          setStartWeightKg(fallbackProfile.startWeightKg);
+          setStartWeightInputStr(String(fallbackProfile.startWeightKg));
+          setTargetWeightKg(fallbackProfile.targetWeightKg);
+          setTargetWeightInputStr(String(fallbackProfile.targetWeightKg));
+          setActivityLevel(fallbackProfile.activityLevel);
+          setDietaryPreference(fallbackProfile.dietaryPreference);
+          setFastingProtocol(fallbackProfile.fastingProtocol);
+          setFastingActive(fallbackProfile.fastingActive);
+          setFastingStartEpochMs(fallbackProfile.fastingStartEpochMs);
+          setFastingTargetEpochMs(fallbackProfile.fastingTargetEpochMs);
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.GET, profilePath);
@@ -393,27 +578,42 @@ export default function App() {
           limit(50)
         );
         const snap = await getDocs(q);
-        if (!cancelled && !snap.empty) {
-          const byDate = new Map<string, WeightLogPoint>();
-          for (const d of snap.docs) {
-            const raw = d.data();
-            const entry: WeightLogPoint = {
-              id: d.id,
-              dateStr: String(raw.dateStr || '2026-12-09'),
-              weightKg: Number(raw.weightKg || 70),
-              note: String(raw.note || ''),
-            };
-            const deterministicId = `${ownerId}_${entry.dateStr.replace(/[^0-9]/g, '')}`;
-            const existing = byDate.get(entry.dateStr);
-            if (
-              !existing ||
-              entry.id === deterministicId ||
-              (existing.id !== deterministicId && entry.id > existing.id)
-            ) {
-              byDate.set(entry.dateStr, entry);
+        if (!cancelled) {
+          if (!snap.empty) {
+            const byDate = new Map<string, WeightLogPoint>();
+            for (const d of snap.docs) {
+              const raw = d.data();
+              const entry: WeightLogPoint = {
+                id: d.id,
+                dateStr: String(raw.dateStr || '2026-12-09'),
+                weightKg: Number(raw.weightKg || 70),
+                note: String(raw.note || ''),
+              };
+              const deterministicId = `${ownerId}_${entry.dateStr.replace(/[^0-9]/g, '')}`;
+              const existing = byDate.get(entry.dateStr);
+              if (
+                !existing ||
+                entry.id === deterministicId ||
+                (existing.id !== deterministicId && entry.id > existing.id)
+              ) {
+                byDate.set(entry.dateStr, entry);
+              }
             }
+            setWeightLogs(sortWeightLogsChronologically(Array.from(byDate.values())));
+          } else if (ownerId === 'idealfit_cloud_main') {
+            setWeightLogs(DEFAULT_DEMO_LOGS);
+          } else {
+            // Clean starter log for this personal profile so profiles never mix weight histories
+            const todayIso = formatLiveCalendarClock(Date.now()).isoDateStr;
+            setWeightLogs([
+              {
+                id: `${ownerId}_${todayIso.replace(/[^0-9]/g, '')}`,
+                dateStr: todayIso,
+                weightKg: fallbackProfile.currentWeightKg || loadedStartWeight,
+                note: `Catatan awal ${loadedDisplayName}`,
+              },
+            ]);
           }
-          setWeightLogs(sortWeightLogsChronologically(Array.from(byDate.values())));
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.LIST, 'weightEntries');
@@ -453,7 +653,7 @@ export default function App() {
 
       if (!cancelled) {
         setCloudDataLoaded(true);
-        setDbSyncStatus('Tersimpan otomatis di Database Firebase');
+        setDbSyncStatus(`Data ${loadedDisplayName} aktif di Firebase`);
         setIsSyncingCloud(false);
       }
     }
@@ -463,11 +663,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, activeOwnerId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, selectedPersonalId]);
 
   // Persist Profile Helper (Always saves directly to Firebase Firestore using activeOwnerId)
   const syncProfileToFirestore = async (
     overrides?: Partial<{
+      displayName: string;
       heightCm: number;
       startWeightKg: number;
       currentWeightKg: number;
@@ -483,9 +685,10 @@ export default function App() {
     setIsSyncingCloud(true);
     const ownerId = activeOwnerId;
     const path = `userProfiles/${ownerId}`;
+    const cleanName = (overrides?.displayName ?? displayName).trim() || 'Personal AILO GOALS';
     const payload = {
       ownerId,
-      displayName: (displayName || 'Pengguna AILO GOALS').slice(0, 80),
+      displayName: cleanName.slice(0, 80),
       heightCm: overrides?.heightCm ?? heightCm,
       startWeightKg: overrides?.startWeightKg ?? startWeightKg,
       currentWeightKg: overrides?.currentWeightKg ?? currentWeightKg,
@@ -514,18 +717,21 @@ export default function App() {
     }
   };
 
-  // Automatic Real-Time Debounced Sync to Firebase Firestore whenever ANY profile/goal/diet/fasting state changes
+  // Automatic Real-Time Debounced Sync to Firebase Firestore whenever ANY profile/name/goal/diet/fasting state changes
   useEffect(() => {
-    if (!cloudDataLoaded) return;
+    if (!selectedPersonalId || !cloudDataLoaded) return;
     const timer = window.setTimeout(() => {
       syncProfileToFirestore();
     }, 300);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    selectedPersonalId,
     cloudDataLoaded,
+    displayName,
     heightCm,
     startWeightKg,
+    currentWeightKg,
     targetWeightKg,
     activityLevel,
     dietaryPreference,
@@ -535,9 +741,97 @@ export default function App() {
     fastingTargetEpochMs,
   ]);
 
+  // Handlers for Opening Account, Returning to Accounts Hub, Renaming, and Adding Personal Accounts
+  const handleSelectPersonalProfile = (targetOwnerId: string) => {
+    setNewWeightInput('');
+    setNewNoteInput('');
+    setWeightFormError(null);
+    setProfileFormError(null);
+    setActiveTab('tracker');
+    setSelectedPersonalId(targetOwnerId);
+  };
+
+  const handleBackToAccountsHub = () => {
+    setNewWeightInput('');
+    setNewNoteInput('');
+    setWeightFormError(null);
+    setProfileFormError(null);
+    setCloudDataLoaded(false);
+    setSelectedPersonalId(null);
+  };
+
+  const handleRenameActiveProfile = (newName: string) => {
+    setDisplayName(newName);
+  };
+
+  const handleRenameProfileFromHub = async (ownerId: string, newName: string) => {
+    const cleanName = newName.trim().slice(0, 80);
+    if (!cleanName) return;
+    const base =
+      personalProfilesMap[ownerId] ||
+      DEFAULT_PERSONAL_PROFILES[ownerId] ||
+      DEFAULT_PERSONAL_PROFILES.idealfit_cloud_main;
+    const updatedRecord: PersonalProfileRecord = {
+      ...base,
+      ownerId,
+      displayName: cleanName,
+    };
+
+    setPersonalProfilesMap((prev) => ({
+      ...prev,
+      [ownerId]: updatedRecord,
+    }));
+
+    try {
+      await setDoc(doc(db, 'userProfiles', ownerId), {
+        ownerId: updatedRecord.ownerId,
+        displayName: updatedRecord.displayName,
+        heightCm: updatedRecord.heightCm,
+        startWeightKg: updatedRecord.startWeightKg,
+        currentWeightKg: updatedRecord.currentWeightKg,
+        targetWeightKg: updatedRecord.targetWeightKg,
+        activityLevel: updatedRecord.activityLevel,
+        dietaryPreference: updatedRecord.dietaryPreference.slice(0, 120),
+        fastingProtocol: updatedRecord.fastingProtocol,
+        fastingActive: updatedRecord.fastingActive,
+        fastingStartEpochMs: updatedRecord.fastingStartEpochMs,
+        fastingTargetEpochMs: updatedRecord.fastingTargetEpochMs,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `userProfiles/${ownerId}`);
+    }
+  };
+
+  const handleAddPersonalProfile = async () => {
+    const nextSlotId = WORKSPACE_PERSONAL_SLOT_IDS.find(
+      (id) => !activeSlotIds.includes(id)
+    );
+    if (!nextSlotId) return;
+
+    const newProfile =
+      DEFAULT_PERSONAL_PROFILES[nextSlotId] ||
+      DEFAULT_PERSONAL_PROFILES.idealfit_personal_2;
+
+    setActiveSlotIds((prev) => [...prev, nextSlotId]);
+    setPersonalProfilesMap((prev) => ({
+      ...prev,
+      [nextSlotId]: newProfile,
+    }));
+
+    try {
+      await setDoc(doc(db, 'userProfiles', nextSlotId), {
+        ...newProfile,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `userProfiles/${nextSlotId}`);
+    }
+  };
+
   // Automatic Real-Time Sync for Daily Weight Journal Input (saves automatically to Firebase as user types valid weight, date, or note without needing confirmation)
   useEffect(() => {
-    if (!cloudDataLoaded) return;
+    if (!selectedPersonalId || !cloudDataLoaded) return;
     const trimmed = newWeightInput.trim();
     if (!trimmed) return;
 
@@ -1006,70 +1300,72 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col studio-ambient-bg text-slate-900 dark:text-slate-100 pb-20 md:pb-12">
-      {/* Top Bar Contract: Zone 1 (1-line Brand) — Zone 2 (4 single-line nav links) — Zone 3 (1 primary action) */}
+      {/* Top Bar Contract: Zone 1 (1-line Brand) — Zone 2 (4 single-line nav links when inside an account) — Zone 3 (1 primary action) */}
       <header className="sticky top-0 z-30 flex items-center justify-between gap-8 px-4 sm:px-8 py-3.5 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-indigo-100 dark:border-slate-800 shadow-2xs">
-        {/* Zone 1: Brand Title (single text element wordmark) */}
+        {/* Zone 1: Brand Title (clicking returns to Account Selection Hub) */}
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
-            setActiveTab('tracker');
+            handleBackToAccountsHub();
           }}
           className="text-lg font-extrabold tracking-tight bg-gradient-to-r from-indigo-700 via-teal-600 to-emerald-600 dark:from-indigo-400 dark:via-teal-300 dark:to-emerald-400 bg-clip-text text-transparent font-display whitespace-nowrap shrink-0"
         >
           AILO GOALS
         </a>
 
-        {/* Zone 2: 4 Clean Single-Line Text Navigation Links */}
-        <nav
-          aria-label="Navigasi Utama"
-          className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveTab('tracker')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'tracker'
-                ? 'text-indigo-700 dark:text-indigo-300 font-bold underline underline-offset-8 decoration-indigo-600 decoration-2'
-                : 'hover:text-indigo-700 dark:hover:text-white'
-            }`}
+        {/* Zone 2: 4 Clean Single-Line Text Navigation Links (Shown ONLY after an account is clicked) */}
+        {selectedPersonalId !== null && (
+          <nav
+            aria-label="Navigasi Utama"
+            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300"
           >
-            Grafik Berat
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('fasting')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'fasting'
-                ? 'text-teal-700 dark:text-teal-300 font-bold underline underline-offset-8 decoration-teal-600 decoration-2'
-                : 'hover:text-teal-700 dark:hover:text-white'
-            }`}
-          >
-            Timer Puasa IF
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('ai-coach')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'ai-coach'
-                ? 'text-indigo-700 dark:text-indigo-300 font-bold underline underline-offset-8 decoration-indigo-600 decoration-2'
-                : 'hover:text-indigo-700 dark:hover:text-white'
-            }`}
-          >
-            Olahraga & Diet AI
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('profile')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'profile'
-                ? 'text-emerald-700 dark:text-emerald-300 font-bold underline underline-offset-8 decoration-emerald-600 decoration-2'
-                : 'hover:text-emerald-700 dark:hover:text-white'
-            }`}
-          >
-            Database & Target
-          </button>
-        </nav>
+            <button
+              type="button"
+              onClick={() => setActiveTab('tracker')}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'tracker'
+                  ? 'text-indigo-700 dark:text-indigo-300 font-bold underline underline-offset-8 decoration-indigo-600 decoration-2'
+                  : 'hover:text-indigo-700 dark:hover:text-white'
+              }`}
+            >
+              Grafik Berat
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('fasting')}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'fasting'
+                  ? 'text-teal-700 dark:text-teal-300 font-bold underline underline-offset-8 decoration-teal-600 decoration-2'
+                  : 'hover:text-teal-700 dark:hover:text-white'
+              }`}
+            >
+              Timer Puasa IF
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('ai-coach')}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'ai-coach'
+                  ? 'text-indigo-700 dark:text-indigo-300 font-bold underline underline-offset-8 decoration-indigo-600 decoration-2'
+                  : 'hover:text-indigo-700 dark:hover:text-white'
+              }`}
+            >
+              Olahraga & Diet AI
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('profile')}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'profile'
+                  ? 'text-emerald-700 dark:text-emerald-300 font-bold underline underline-offset-8 decoration-emerald-600 decoration-2'
+                  : 'hover:text-emerald-700 dark:hover:text-white'
+              }`}
+            >
+              Database & Target
+            </button>
+          </nav>
+        )}
 
         {/* Zone 3: 1 Primary Action (Install on Android PWA Button) */}
         <div className="flex items-center shrink-0">
@@ -1087,15 +1383,82 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-8 pt-6 space-y-6">
-        {/* Global Live Intermittent Fasting Notification Banner + Jam, Tanggal & Hari (Visible on every page) */}
-        <ActiveFastingBanner
-          fastingStatus={fastingStatus}
-          liveClockInfo={liveClockInfo}
-          onOpenFastingTab={() => setActiveTab('fasting')}
-          onOpenDietCalendarTab={() => setActiveTab('ai-coach')}
-        />
+        {selectedPersonalId === null ? (
+          /* SCREEN 1: BERANDA PILIH AKUN PERSONAL (Muncul Akun Saja di Awal Dashboard) */
+          <PersonalAccountsHub
+            profiles={activeSlotIds.map(
+              (slotId) =>
+                personalProfilesMap[slotId] ||
+                DEFAULT_PERSONAL_PROFILES[slotId] ||
+                DEFAULT_PERSONAL_PROFILES.idealfit_cloud_main
+            )}
+            liveClockInfo={liveClockInfo}
+            nowEpochMs={nowEpochMs}
+            isLoadingProfiles={isDiscoveringProfiles}
+            canAddMoreProfiles={activeSlotIds.length < WORKSPACE_PERSONAL_SLOT_IDS.length}
+            onEnterProfile={handleSelectPersonalProfile}
+            onRenameProfile={handleRenameProfileFromHub}
+            onAddPersonalProfile={handleAddPersonalProfile}
+          />
+        ) : (
+          /* SCREEN 2: DASHBOARD LENGKAP AKUN PERSONAL TERPILIH */
+          <>
+            {/* Compact Active Personal Account Context Bar + Back to Accounts Hub Button */}
+            <div
+              data-testid="active-account-bar"
+              className="rounded-2xl bg-white dark:bg-slate-900 border border-indigo-200/80 dark:border-slate-800 px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  data-testid="back-to-accounts-btn"
+                  onClick={handleBackToAccountsHub}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>Semua Akun</span>
+                </button>
 
-        {/* Top Summary KPI Strip (4 Distinct Semantic Color Pillars) */}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-teal-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">
+                    {getProfileInitials(
+                      displayName,
+                      Math.max(0, activeSlotIds.indexOf(selectedPersonalId))
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block leading-none">
+                      Dashboard Akun Personal
+                    </span>
+                    <strong
+                      data-testid="active-account-bar-name"
+                      className="text-sm font-extrabold text-slate-900 dark:text-white truncate block"
+                    >
+                      {displayName}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('profile')}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-slate-700 bg-indigo-50/60 dark:bg-slate-800 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                <span>Ganti Nama & Target</span>
+              </button>
+            </div>
+
+            {/* Global Live Intermittent Fasting Notification Banner + Jam, Tanggal & Hari */}
+            <ActiveFastingBanner
+              fastingStatus={fastingStatus}
+              liveClockInfo={liveClockInfo}
+              onOpenFastingTab={() => setActiveTab('fasting')}
+              onOpenDietCalendarTab={() => setActiveTab('ai-coach')}
+            />
+
+            {/* Top Summary KPI Strip (4 Distinct Semantic Color Pillars) */}
         <section
           aria-label="Ringkasan Target Berat Badan Ideal"
           className="grid grid-cols-2 lg:grid-cols-4 gap-4"
@@ -1581,6 +1944,26 @@ export default function App() {
               </div>
 
               <form onSubmit={handleSaveProfileGoals} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="profile-display-name"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Nama Akun Personal (Dapat Diganti Sendiri)
+                  </label>
+                  <input
+                    id="profile-display-name"
+                    type="text"
+                    maxLength={80}
+                    autoComplete="off"
+                    placeholder="Contoh: Aniq / Pasangan"
+                    value={displayName}
+                    onChange={(e) => handleRenameActiveProfile(e.target.value)}
+                    onBlur={() => syncProfileToFirestore()}
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label
@@ -1774,65 +2157,69 @@ export default function App() {
             </div>
           </section>
         )}
+          </>
+        )}
       </main>
 
-      {/* Mobile Bottom Tab Bar (Thumb-Zone Navigation for Android PWA) */}
-      <nav
-        aria-label="Navigasi Bawah Mobile"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-indigo-100 dark:border-slate-800 grid grid-cols-4 items-center h-16 px-2"
-      >
-        <button
-          type="button"
-          onClick={() => setActiveTab('tracker')}
-          className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
-            activeTab === 'tracker'
-              ? 'text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50/70 dark:bg-indigo-950/40'
-              : 'text-slate-500 dark:text-slate-400'
-          }`}
+      {/* Mobile Bottom Tab Bar (Shown ONLY inside an opened personal account) */}
+      {selectedPersonalId !== null && (
+        <nav
+          aria-label="Navigasi Bawah Mobile"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-indigo-100 dark:border-slate-800 grid grid-cols-4 items-center h-16 px-2"
         >
-          <LineChart className="w-5 h-5" />
-          <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Grafik Berat</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('tracker')}
+            className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              activeTab === 'tracker'
+                ? 'text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50/70 dark:bg-indigo-950/40'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <LineChart className="w-5 h-5" />
+            <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Grafik Berat</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('fasting')}
-          className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
-            activeTab === 'fasting'
-              ? 'text-teal-600 dark:text-teal-400 font-bold bg-teal-50/70 dark:bg-teal-950/40'
-              : 'text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <Timer className="w-5 h-5" />
-          <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Puasa IF</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('fasting')}
+            className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              activeTab === 'fasting'
+                ? 'text-teal-600 dark:text-teal-400 font-bold bg-teal-50/70 dark:bg-teal-950/40'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Timer className="w-5 h-5" />
+            <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Puasa IF</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('ai-coach')}
-          className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
-            activeTab === 'ai-coach'
-              ? 'text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50/70 dark:bg-indigo-950/40'
-              : 'text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <Sparkles className="w-5 h-5" />
-          <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Pelatih AI</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('ai-coach')}
+            className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              activeTab === 'ai-coach'
+                ? 'text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50/70 dark:bg-indigo-950/40'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Sparkles className="w-5 h-5" />
+            <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Pelatih AI</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('profile')}
-          className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
-            activeTab === 'profile'
-              ? 'text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50/70 dark:bg-emerald-950/40'
-              : 'text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <UserCheck className="w-5 h-5" />
-          <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Database</span>
-        </button>
-      </nav>
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              activeTab === 'profile'
+                ? 'text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50/70 dark:bg-emerald-950/40'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <UserCheck className="w-5 h-5" />
+            <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Database</span>
+          </button>
+        </nav>
+      )}
     </div>
   );
 }

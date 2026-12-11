@@ -15,14 +15,21 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isWorkspacePersonalId(ownerId) {
+      return ownerId is string && (
+        ownerId == 'idealfit_cloud_main' ||
+        ownerId.matches('^idealfit_personal_[2-9]$')
+      );
+    }
+
     function isAuthorizedReader(ownerId) {
       return (isSignedIn() && ownerId == request.auth.uid) ||
-             (request.auth == null && ownerId == 'idealfit_cloud_main');
+             isWorkspacePersonalId(ownerId);
     }
 
     function isAuthorizedWriter(ownerId) {
       return (isVerifiedUser() && ownerId == request.auth.uid) ||
-             (request.auth == null && ownerId == 'idealfit_cloud_main');
+             ((request.auth == null || isVerifiedUser()) && isWorkspacePersonalId(ownerId));
     }
 
     function isValidId(id) {
