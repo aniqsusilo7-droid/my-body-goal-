@@ -43,7 +43,7 @@ function isAuthorizedWriter(req: MockRequest, ownerId: unknown): boolean {
 function evaluateDirtyDozenAgainstRules(
   collectionName: 'userProfiles' | 'weightEntries' | 'aiPlans',
   docId: string,
-  operation: 'create' | 'update' | 'list',
+  operation: 'create' | 'update' | 'list' | 'delete',
   req: MockRequest,
   existingData?: Record<string, unknown>
 ): 'ALLOWED' | 'PERMISSION_DENIED' {
@@ -54,6 +54,18 @@ function evaluateDirtyDozenAgainstRules(
     /^[a-zA-Z0-9_\-]+$/.test(docId);
 
   if (operation !== 'list' && !isIdValid) return 'PERMISSION_DENIED';
+
+  if (operation === 'delete') {
+    if (collectionName === 'userProfiles' || collectionName === 'aiPlans') {
+      return isAuthorizedWriter(req, docId) ? 'ALLOWED' : 'PERMISSION_DENIED';
+    }
+    if (collectionName === 'weightEntries') {
+      return existingData && isAuthorizedWriter(req, existingData.ownerId)
+        ? 'ALLOWED'
+        : 'PERMISSION_DENIED';
+    }
+    return 'PERMISSION_DENIED';
+  }
 
   if (operation === 'list') {
     if (collectionName !== 'weightEntries') return 'PERMISSION_DENIED';
@@ -445,6 +457,54 @@ test('All Dirty Dozen malicious payloads return PERMISSION_DENIED', () => {
         },
       },
     }),
+    'PERMISSION_DENIED'
+  );
+});
+
+test('Account deletion rules allow deleting workspace personal profiles and related records while denying foreign UIDs', () => {
+  const now = '2026-12-10T17:20:00Z';
+
+  assert.equal(
+    evaluateDirtyDozenAgainstRules('userProfiles', 'idealfit_personal_3', 'delete', {
+      auth: null,
+      time: now,
+    }),
+    'ALLOWED'
+  );
+  assert.equal(
+    evaluateDirtyDozenAgainstRules(
+      'weightEntries',
+      'idealfit_personal_3_20261210',
+      'delete',
+      { auth: null, time: now },
+      { ownerId: 'idealfit_personal_3' }
+    ),
+    'ALLOWED'
+  );
+  assert.equal(
+    evaluateDirtyDozenAgainstRules('aiPlans', 'idealfit_personal_3', 'delete', {
+      auth: null,
+      time: now,
+    }),
+    'ALLOWED'
+  );
+
+  // Foreign user profile delete must be denied
+  assert.equal(
+    evaluateDirtyDozenAgainstRules('userProfiles', 'uid_foreign', 'delete', {
+      auth: null,
+      time: now,
+    }),
+    'PERMISSION_DENIED'
+  );
+  assert.equal(
+    evaluateDirtyDozenAgainstRules(
+      'weightEntries',
+      'uid_foreign_entry',
+      'delete',
+      { auth: { uid: 'uid_A', token: { email_verified: true } }, time: now },
+      { ownerId: 'uid_foreign' }
+    ),
     'PERMISSION_DENIED'
   );
 });

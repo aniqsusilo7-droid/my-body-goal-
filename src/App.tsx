@@ -74,6 +74,12 @@ import {
   DEFAULT_PERSONAL_PROFILES,
   getProfileInitials,
 } from './components/PersonalProfilesPanel';
+import {
+  canDeletePersonalAccount,
+  removeAccountFromSlots,
+  pickNextAvailableSlotId,
+  resolveDiscoveredSlots,
+} from './utils/accountHelpers';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   LineChart,
@@ -97,6 +103,7 @@ import {
   ChevronRight,
   ArrowLeft,
   Edit3,
+  AlertTriangle,
 } from 'lucide-react';
 
 type ActiveTab = 'tracker' | 'fasting' | 'ai-coach' | 'profile';
@@ -127,12 +134,11 @@ export default function App() {
   const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
 
   // Multi-Personal Account State: starts at null so initial screen shows ONLY the Accounts Hub
-  const [activeSlotIds, setActiveSlotIds] = useState<string[]>([
-    'idealfit_cloud_main',
-    'idealfit_personal_2',
-  ]);
+  const [activeSlotIds, setActiveSlotIds] = useState<string[]>([]);
   const [selectedPersonalId, setSelectedPersonalId] = useState<string | null>(null);
   const [isDiscoveringProfiles, setIsDiscoveringProfiles] = useState<boolean>(true);
+  const [deletingOwnerId, setDeletingOwnerId] = useState<string | null>(null);
+  const [confirmDeleteInProfileTab, setConfirmDeleteInProfileTab] = useState<boolean>(false);
   const [personalProfilesMap, setPersonalProfilesMap] = useState<
     Record<string, PersonalProfileRecord>
   >(() => ({ ...DEFAULT_PERSONAL_PROFILES }));
@@ -410,7 +416,7 @@ export default function App() {
     return DEFAULT_PERSONAL_PROFILES[slotId]?.displayName || 'Personal 1 (Utama)';
   };
 
-  // Discover all saved personal profiles (Personal 1, Personal 2, Personal 3..6) from Firebase Firestore on startup
+  // Discover all saved personal profiles (Personal 1..6) from Firebase Firestore on startup without resurrecting deleted accounts
   useEffect(() => {
     if (!authReady) return;
     let cancelled = false;
@@ -419,17 +425,14 @@ export default function App() {
       const discoveredMap: Record<string, PersonalProfileRecord> = {
         ...DEFAULT_PERSONAL_PROFILES,
       };
-      const discoveredSlots = new Set<string>([
-        'idealfit_cloud_main',
-        'idealfit_personal_2',
-      ]);
+      const existingInCloud: string[] = [];
 
       for (const slotId of WORKSPACE_PERSONAL_SLOT_IDS) {
         try {
           const snap = await getDoc(doc(db, 'userProfiles', slotId));
           if (!cancelled && snap.exists()) {
             const d = snap.data();
-            discoveredSlots.add(slotId);
+            existingInCloud.push(slotId);
             discoveredMap[slotId] = {
               ownerId: slotId,
               displayName: normalizePersonalName(d.displayName, slotId),
@@ -464,24 +467,36 @@ export default function App() {
                   ? d.fastingTargetEpochMs
                   : Date.now() + 8 * 3600 * 1000,
             };
-          } else if (!cancelled && slotId === 'idealfit_personal_2') {
-            // Seed Personal 2 in Firestore once if not yet created so 2 people are persisted in cloud immediately
-            const p2 = DEFAULT_PERSONAL_PROFILES.idealfit_personal_2;
-            await setDoc(doc(db, 'userProfiles', 'idealfit_personal_2'), {
-              ...p2,
-              updatedAt: serverTimestamp(),
-            });
           }
         } catch {
           // ignore individual slot discovery error
         }
       }
 
+      const resolvedSlots = resolveDiscoveredSlots(
+        existingInCloud,
+        WORKSPACE_PERSONAL_SLOT_IDS
+      );
+
+      // Only seed the primary default profile if the Firestore database has zero profiles at all
+      if (!cancelled && existingInCloud.length === 0 && resolvedSlots.length > 0) {
+        const firstId = resolvedSlots[0];
+        const starterProfile = DEFAULT_PERSONAL_PROFILES[firstId];
+        if (starterProfile) {
+          try {
+            await setDoc(doc(db, 'userProfiles', firstId), {
+              ...starterProfile,
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // ignore offline seed attempt
+          }
+        }
+      }
+
       if (!cancelled) {
         setPersonalProfilesMap((prev) => ({ ...prev, ...discoveredMap }));
-        setActiveSlotIds(
-          WORKSPACE_PERSONAL_SLOT_IDS.filter((id) => discoveredSlots.has(id))
-        );
+        setActiveSlotIds(resolvedSlots);
         setIsDiscoveringProfiles(false);
       }
     }
@@ -741,12 +756,13 @@ export default function App() {
     fastingTargetEpochMs,
   ]);
 
-  // Handlers for Opening Account, Returning to Accounts Hub, Renaming, and Adding Personal Accounts
+  // Handlers for Opening Account, Returning to Accounts Hub, Renaming, Adding, and Deleting Personal Accounts
   const handleSelectPersonalProfile = (targetOwnerId: string) => {
     setNewWeightInput('');
     setNewNoteInput('');
     setWeightFormError(null);
     setProfileFormError(null);
+    setConfirmDeleteInProfileTab(false);
     setActiveTab('tracker');
     setSelectedPersonalId(targetOwnerId);
   };
@@ -756,6 +772,7 @@ export default function App() {
     setNewNoteInput('');
     setWeightFormError(null);
     setProfileFormError(null);
+    setConfirmDeleteInProfileTab(false);
     setCloudDataLoaded(false);
     setSelectedPersonalId(null);
   };
@@ -804,8 +821,9 @@ export default function App() {
   };
 
   const handleAddPersonalProfile = async () => {
-    const nextSlotId = WORKSPACE_PERSONAL_SLOT_IDS.find(
-      (id) => !activeSlotIds.includes(id)
+    const nextSlotId = pickNextAvailableSlotId(
+      WORKSPACE_PERSONAL_SLOT_IDS,
+      activeSlotIds
     );
     if (!nextSlotId) return;
 
@@ -813,7 +831,11 @@ export default function App() {
       DEFAULT_PERSONAL_PROFILES[nextSlotId] ||
       DEFAULT_PERSONAL_PROFILES.idealfit_personal_2;
 
-    setActiveSlotIds((prev) => [...prev, nextSlotId]);
+    setActiveSlotIds((prev) =>
+      WORKSPACE_PERSONAL_SLOT_IDS.filter(
+        (id) => prev.includes(id) || id === nextSlotId
+      )
+    );
     setPersonalProfilesMap((prev) => ({
       ...prev,
       [nextSlotId]: newProfile,
@@ -826,6 +848,58 @@ export default function App() {
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `userProfiles/${nextSlotId}`);
+    }
+  };
+
+  const handleDeletePersonalProfile = async (targetOwnerId: string) => {
+    if (!canDeletePersonalAccount(activeSlotIds, targetOwnerId)) return;
+
+    setDeletingOwnerId(targetOwnerId);
+    setConfirmDeleteInProfileTab(false);
+
+    // If user is currently inside this account, detach first so debounced auto-save cannot re-create the deleted doc
+    if (selectedPersonalId === targetOwnerId) {
+      setCloudDataLoaded(false);
+      setSelectedPersonalId(null);
+    }
+
+    try {
+      // 1. Delete all weightEntries belonging to this personal account
+      const weightQuery = query(
+        collection(db, 'weightEntries'),
+        where('ownerId', '==', targetOwnerId),
+        limit(100)
+      );
+      const weightSnap = await getDocs(weightQuery);
+      for (const entryDoc of weightSnap.docs) {
+        await deleteDoc(doc(db, 'weightEntries', entryDoc.id));
+      }
+
+      // 2. Delete saved AI plan summary for this account (if present)
+      try {
+        await deleteDoc(doc(db, 'aiPlans', targetOwnerId));
+      } catch {
+        // ignore if aiPlan doc did not exist
+      }
+
+      // 3. Delete the userProfile document in Firestore
+      await deleteDoc(doc(db, 'userProfiles', targetOwnerId));
+
+      // 4. Update local state immediately
+      setActiveSlotIds((prev) => removeAccountFromSlots(prev, targetOwnerId));
+      setPersonalProfilesMap((prev) => {
+        const next = { ...prev };
+        delete next[targetOwnerId];
+        return next;
+      });
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `userProfiles/${targetOwnerId}`
+      );
+    } finally {
+      setDeletingOwnerId(null);
     }
   };
 
@@ -1396,8 +1470,10 @@ export default function App() {
             nowEpochMs={nowEpochMs}
             isLoadingProfiles={isDiscoveringProfiles}
             canAddMoreProfiles={activeSlotIds.length < WORKSPACE_PERSONAL_SLOT_IDS.length}
+            deletingOwnerId={deletingOwnerId}
             onEnterProfile={handleSelectPersonalProfile}
             onRenameProfile={handleRenameProfileFromHub}
+            onDeleteProfile={handleDeletePersonalProfile}
             onAddPersonalProfile={handleAddPersonalProfile}
           />
         ) : (
@@ -2151,6 +2227,73 @@ export default function App() {
                   >
                     <LogIn className="w-4 h-4" />
                     <span>Tautkan Akun Google Pribadi (Opsional)</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Delete Current Personal Account Section */}
+              <div className="pt-4 mt-2 border-t border-cyan-200/70 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-rose-700 dark:text-rose-400">
+                      Hapus Akun Personal Ini
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Menghapus akun <strong>{displayName}</strong> beserta seluruh riwayat berat & data puasanya dari Firebase.
+                    </p>
+                  </div>
+                </div>
+
+                {!canDeletePersonalAccount(activeSlotIds, selectedPersonalId) ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 italic">
+                    Minimal harus tersisa 1 akun personal aktif. Tambahkan akun lain terlebih dahulu jika ingin menghapus akun ini.
+                  </p>
+                ) : confirmDeleteInProfileTab ? (
+                  <div
+                    data-testid="profile-tab-delete-confirm"
+                    className="rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-start gap-2 text-xs text-rose-900 dark:text-rose-200">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <span>
+                        Yakin ingin menghapus permanen akun <strong>{displayName}</strong>? Data yang dihapus tidak dapat dikembalikan.
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        data-testid="profile-tab-cancel-delete-btn"
+                        onClick={() => setConfirmDeleteInProfileTab(false)}
+                        disabled={deletingOwnerId === selectedPersonalId}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="profile-tab-confirm-delete-btn"
+                        onClick={() => handleDeletePersonalProfile(selectedPersonalId)}
+                        disabled={deletingOwnerId === selectedPersonalId}
+                        className="min-h-[38px] px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {deletingOwnerId === selectedPersonalId
+                            ? 'Menghapus...'
+                            : 'Ya, Hapus Permanen'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="profile-tab-delete-account-btn"
+                    onClick={() => setConfirmDeleteInProfileTab(true)}
+                    className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>Hapus Akun {displayName}</span>
                   </button>
                 )}
               </div>
